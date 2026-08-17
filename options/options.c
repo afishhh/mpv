@@ -35,6 +35,10 @@
 #include <dwmapi.h>
 #endif
 
+#if HAVE_SUBRANDR
+#include <subrandr/subrandr.h> // for version macros
+#endif
+
 #include "options.h"
 #include "m_config.h"
 #include "m_option.h"
@@ -352,6 +356,12 @@ const struct m_sub_options mp_subtitle_sub_opts = {
         {"sub-lavc-o", OPT_KEYVALUELIST(sub_avopts), .flags = UPDATE_SUB_HARD},
         {"sub-glyph-limit", OPT_INT(sub_glyph_limit)},
         {"sub-bitmap-max-size", OPT_INT(sub_bitmap_max_size)},
+        {"sub-webvtt-renderer", OPT_CHOICE(sub_webvtt_renderer,
+            {"libass", 0}
+#if HAVE_SUBRANDR && (SUBRANDR_MAJOR > 1 || SUBRANDR_MINOR >= 6)
+            , {"subrandr", 1}
+#endif
+            )},
         {0}
     },
     .size = sizeof(OPT_BASE_STRUCT),
