@@ -114,6 +114,8 @@ static int init(struct sd *sd)
 #endif
     if (format == SBR_SUBTITLE_FORMAT_UNKNOWN)
         return -1;
+    if (format == SBR_SUBTITLE_FORMAT_WEBVTT && sd->opts->sub_webvtt_renderer != 1)
+        return -1;
 
     uint32_t major, minor, patch;
     sbr_library_version(&major, &minor, &patch);
