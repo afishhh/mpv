@@ -2571,6 +2571,18 @@ Subtitles
         subtitle. To prevent this, you could use ``--sub-ass=no`` to disable
         styling in the main subtitle stream.
 
+``--sub-webvtt-renderer=<libass|subrandr>``
+    Which subtitle driver to use for WebVTT subtitles (default: libass).
+
+    If set to libass, WebVTT subtitles will be converted into ASS using FFmpeg
+    and passed to libass for rendering.
+
+    If set to subrandr, WebVTT subtitles will be rendered using subrandr. This
+    is useful for subtitles that use advanced WebVTT features like ruby text or
+    STYLE blocks which FFmpeg conversion would ignore.
+    Styling options like `--sub-color` currently have no effect in this mode.
+    Only available if mpv is built with subrandr version 1.6.0 or newer.
+
 ``--sub-scale=<0-100>``
     Factor for the text subtitle font size (default: 1).
 
