@@ -169,6 +169,10 @@ static void decode(struct sd *sd, struct demux_packet *packet)
     }
 }
 
+#if (SUBRANDR_MAJOR > 1 || SUBRANDR_MINOR >= 6) && !defined(/* for testing */ MP_SBR_USE_TRANSFORM_SCALING)
+#define MP_SBR_USE_TRANSFORM_SCALING
+#endif
+
 static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
                                        int format, double pts)
 {
@@ -183,14 +187,41 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
 
     struct sbr_subtitle_context context = (sbr_subtitle_context) {
         .dpi = 72,
-        .video_height = (int32_t)(dim.h - dim.mt - dim.mb) << 6,
+#ifdef MP_SBR_USE_TRANSFORM_SCALING
+        .video_width = (int32_t)(dim.w - dim.uml - dim.umr) << 6,
+        .video_height = (int32_t)(dim.h - dim.umt - dim.umb) << 6,
+#else
         .video_width = (int32_t)(dim.w - dim.ml - dim.mr) << 6,
+        .video_height = (int32_t)(dim.h - dim.mt - dim.mb) << 6,
+#endif
     };
     struct sbr_rect2i clip_rect = {
         .min_x = 0, .min_y = 0,
-        .max_x = dim.w, .max_y = dim.h
+        .max_x = dim.w, .max_y = dim.h,
     };
+#ifdef MP_SBR_USE_TRANSFORM_SCALING
+    sbr_vec2d trans = { .x = dim.ml, .y = dim.mt };
+    sbr_vec2d scale = { .x = dim.sx, .y = dim.sy };
 
+    if (opts->sub_use_margins) {
+        // Margins rescaled to the source coordinate space.
+        context.padding_left = (MPMAX(0, dim.ml) << 6) / (double)dim.sx;
+        context.padding_right = (MPMAX(0, dim.mr) << 6) / (double)dim.sx;
+        context.padding_top = (MPMAX(0, dim.mt) << 6) / (double)dim.sy;
+        context.padding_bottom = (MPMAX(0, dim.mb) << 6) / (double)dim.sy;
+        // We need `trans` to position our destination rect as if the source
+        // rect included the base margins.
+        trans.x -= MPMAX(0, dim.ml);
+        trans.y -= MPMAX(0, dim.mt);
+    } else {
+        // Remove normal (positive) margins from our clip rect so ink overflow
+        // in the margins doesn't show up in our output.
+        clip_rect.min_x += MPMAX(0, dim.ml);
+        clip_rect.min_y += MPMAX(0, dim.mt);
+        clip_rect.max_x -= MPMAX(0, dim.mr);
+        clip_rect.max_y -= MPMAX(0, dim.mb);
+    }
+#else
     // Translate our clip rect by the zoom (negative) margin to get the
     // part we're actually interested in.
     clip_rect.min_x -= MPMIN(0, dim.ml);
@@ -210,18 +241,22 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
         clip_rect.max_x -= MPMAX(0, dim.ml) + MPMAX(0, dim.mr);
         clip_rect.max_y -= MPMAX(0, dim.mt) + MPMAX(0, dim.mb);
     }
+#endif
 
     unsigned t = lrint(pts * 1000);
 
     struct sub_bitmaps res;
     const struct sub_bitmaps *cached = mp_sub_packer_get_cached(ctx->packer);
 
-    bool redraw_required = ctx->prev_osd.w != dim.w || ctx->prev_osd.h != dim.h ||
-                           ctx->prev_osd.ml != dim.ml || ctx->prev_osd.mt != dim.mt ||
-                           ctx->prev_osd.mr != dim.mr || ctx->prev_osd.mb != dim.mb ||
+    bool redraw_required = !osd_res_equals(ctx->prev_osd, dim) ||
                            !cached || sbr_renderer_did_change(ctx->sbr_renderer, &context, t);
     if (redraw_required) {
         sbr_renderer_set_subtitles(ctx->sbr_renderer, ctx->sbr_subtitles);
+#ifdef MP_SBR_USE_TRANSFORM_SCALING
+        sbr_renderer_reset_transform(ctx->sbr_renderer);
+        sbr_renderer_apply_translation(ctx->sbr_renderer, trans);
+        sbr_renderer_apply_scale(ctx->sbr_renderer, scale);
+#endif
         sbr_instanced_raster_pass *pass =
             sbr_renderer_render_instanced(ctx->sbr_renderer, &context, t, clip_rect, 0);
         if (!pass) {
@@ -235,6 +270,7 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
         mp_sub_packer_pack_sbr(ctx->packer, pass, &res);
         sbr_instanced_raster_pass_finish(pass);
 
+#ifndef MP_SBR_USE_TRANSFORM_SCALING
         for (int i = 0; i < res.num_parts; ++i) {
             struct sub_bitmap *part = &res.parts[i];
             if (opts->sub_use_margins) {
@@ -245,6 +281,7 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
                 part->y += dim.mt;
             }
         }
+#endif
     } else
         res = *cached;
 
