@@ -15,20 +15,13 @@
  * License along with mpv.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-// This demuxer is specific to the `sd_sbr` subtitle driver and exists
-// so that we can take subtitle files like .srv3 or .vtt in their
-// full text form and pass them to subrandr in the subtitle driver.
+// This demuxer is specific to the `sd_sbr` subtitle driver and exists so that
+// we can take subtitle files in their full text form and pass them to
+// subrandr in the subtitle driver.
 //
-// There are two reasons for this:
-// - subrandr doesn't currently support parsing packetized streams like
-//   what is output by ffmpeg for WebVTT.
-// - Demuxing .srv3 is not supported by ffmpeg, it also doesn't really have
-//   a standard packetized representation that ffmpeg could demux it to
-//   (that I know of).
-//
-// Note that for now this demuxer only recognizes srv3, this is to avoid
-// regressing the behavior of other formats that were previously rendered
-// with libass via ffmpeg conversion.
+// Currently the following file types are processed by this demuxer:
+// - .srv3/.ytt because demuxing SRV3 is not supported by ffmpeg yet and it's
+//   non-trivial to add that support due to the format's structure.
 
 #include <limits.h>
 #include <math.h>
