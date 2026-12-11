@@ -18,6 +18,8 @@
 #include <math.h>
 #include <limits.h>
 
+#include <libavcodec/packet.h>
+
 #include <subrandr/subrandr.h>
 #include <subrandr/logging.h>
 
@@ -29,6 +31,7 @@
 #include "demux/packet_pool.h"
 #include "demux/stheader.h"
 #include "sub/packer.h"
+#include "sub/packet_dedup.h"
 #include "sub/osd.h"
 #include "sd.h"
 
@@ -43,6 +46,10 @@ struct sd_sbr_priv {
     struct active_text_line *text_lines;
     int n_text_lines;
 #endif
+    sbr_subtitle_format format;
+    // Set when new cues are demuxed to invalidate cached bitmaps
+    bool subtitles_changed;
+    struct mp_packet_dedup packet_dedup;
 };
 
 static void enable_output(struct sd *sd, bool enable)
@@ -97,7 +104,15 @@ static int init(struct sd *sd)
 {
     if (!sd->codec->codec)
         return -1;
-    if (strcmp(sd->codec->codec, "subrandr/srv3"))
+
+    sbr_subtitle_format format = SBR_SUBTITLE_FORMAT_UNKNOWN;
+    if (!strcmp(sd->codec->codec, "subrandr/srv3"))
+        format = SBR_SUBTITLE_FORMAT_SRV3;
+#if SUBRANDR_MAJOR > 1 || SUBRANDR_MINOR >= 6
+    if (!strcmp(sd->codec->codec, "webvtt") || !strcmp(sd->codec->codec, "webvtt-webm"))
+        format = SBR_SUBTITLE_FORMAT_WEBVTT;
+#endif
+    if (format == SBR_SUBTITLE_FORMAT_UNKNOWN)
         return -1;
 
     uint32_t major, minor, patch;
@@ -125,12 +140,41 @@ static int init(struct sd *sd)
     struct sd_sbr_priv *ctx = talloc_zero(sd, struct sd_sbr_priv);
     sd->priv = ctx;
 
+    ctx->format = format;
     ctx->sbr_library = library;
     sbr_library_set_log_callback(ctx->sbr_library, mp_msg_sbr_log_callback, sd);
 
     ctx->packer = mp_sub_packer_alloc(ctx);
 
     enable_output(sd, true);
+
+#if SUBRANDR_MAJOR > 1 || SUBRANDR_MINOR >= 6
+    // Parse WebVTT global part from extradata
+    if (format == SBR_SUBTITLE_FORMAT_WEBVTT) {
+        const char *global = sd->codec->extradata;
+        size_t global_len = sd->codec->extradata_size;
+        // Some demuxers don't give us global blocks at all so we have to parse
+        // an empty replacement.
+        if (!global_len) {
+            global = "WEBVTT\n";
+            global_len = strlen(global);
+        }
+
+        ctx->sbr_subtitles = sbr_load_text(
+            ctx->sbr_library,
+            global,
+            global_len,
+            SBR_SUBTITLE_FORMAT_WEBVTT,
+            sd->lang
+        );
+        if (!ctx->sbr_subtitles) {
+            const char *error = sbr_get_last_error_string();
+            mp_err(sd->log, "Failed to parse WebVTT global part: %s\n", error);
+            return -1;
+        }
+    }
+#endif
+    // For SRV3 we parse the whole file at once in `decode`
 
     return 0;
 }
@@ -139,34 +183,83 @@ static void decode(struct sd *sd, struct demux_packet *packet)
 {
     struct sd_sbr_priv *ctx = sd->priv;
 
-    if (ctx->sbr_subtitles)
-        sbr_subtitles_destroy(ctx->sbr_subtitles);
-    if (ctx->sbr_renderer)
-        sbr_renderer_set_subtitles(ctx->sbr_renderer, NULL);
-
-    sbr_subtitle_format fmt = SBR_SUBTITLE_FORMAT_UNKNOWN;
-    if (!strcmp(sd->codec->codec, "subrandr/srv3") )
-        fmt = SBR_SUBTITLE_FORMAT_SRV3;
-
-    ctx->sbr_subtitles = sbr_load_text(
-        ctx->sbr_library,
-        packet->buffer,
-        packet->len,
-        fmt,
-        sd->lang
-    );
-
-    // Since `demux_sbr` only ever sends us one packet,
-    // we treat it as a giant "animated" packet to make sure we don't
-    // stop updating the subtitles after one frame if nothing else is
-    // driving updates (like if no video is being played).
-    packet->animated = true;
     packet->sub_duration = packet->duration;
 
-    if (!ctx->sbr_subtitles) {
-        const char *error = sbr_get_last_error_string();
-        mp_err(sd->log, "Failed to load subtitles: %s\n", error);
+#if SUBRANDR_MAJOR > 1 || SUBRANDR_MINOR >= 6
+    if (ctx->format == SBR_SUBTITLE_FORMAT_WEBVTT) {
+        if (mp_check_packet_seen(ctx, &ctx->packet_dedup, packet))
+            return;
+
+        sbr_webvtt_subtitles *webvtt =
+            sbr_subtitles_downcast(ctx->sbr_subtitles, WEBVTT);
+
+        uint32_t start_time = (uint32_t)(packet->pts * 1000);
+        uint32_t end_time = start_time + (uint32_t)(packet->sub_duration * 1000);
+
+        struct mp_webvtt_cue_parts parts = {
+            .id = NULL, .id_len = 0,
+            .settings = NULL, .settings_len = 0,
+            .text = packet->buffer, .text_len = packet->len,
+        };
+        if (!strcmp(sd->codec->codec, "webvtt-webm")) {
+            if (!mp_split_webvtt_cue(parts.text, parts.text_len, &parts)) {
+                mp_err(sd->log, "Invalid Matroska WebVTT cue data\n");
+                return;
+            }
+        } else {
+            parts.id = av_packet_get_side_data(packet->avpacket,
+                                               AV_PKT_DATA_WEBVTT_IDENTIFIER,
+                                               &parts.id_len);
+            parts.settings = av_packet_get_side_data(packet->avpacket,
+                                               AV_PKT_DATA_WEBVTT_SETTINGS,
+                                               &parts.settings_len);
+        }
+
+        int ret = sbr_webvtt_subtitles_insert_cue(
+            webvtt,
+            start_time,
+            end_time,
+            parts.id, parts.id_len,
+            parts.settings, parts.settings_len,
+            parts.text, parts.text_len
+        );
+        if (ret < 0) {
+            const char *error = sbr_get_last_error_string();
+            mp_err(sd->log, "Invalid WebVTT cue: %s\n", error);
+            return;
+        }
+        ctx->subtitles_changed = true;
+    } else {
+#endif
+        if (ctx->sbr_subtitles)
+            sbr_subtitles_destroy(ctx->sbr_subtitles);
+        if (ctx->sbr_renderer)
+            sbr_renderer_set_subtitles(ctx->sbr_renderer, NULL);
+
+        sbr_subtitle_format fmt = SBR_SUBTITLE_FORMAT_UNKNOWN;
+        if (!strcmp(sd->codec->codec, "subrandr/srv3") )
+            fmt = SBR_SUBTITLE_FORMAT_SRV3;
+
+        ctx->sbr_subtitles = sbr_load_text(
+            ctx->sbr_library,
+            packet->buffer,
+            packet->len,
+            fmt,
+            sd->lang
+        );
+
+        if (!ctx->sbr_subtitles) {
+            const char *error = sbr_get_last_error_string();
+            mp_err(sd->log, "Failed to load subtitles: %s\n", error);
+            return;
+        }
+#if SUBRANDR_MAJOR > 1 || SUBRANDR_MINOR >= 6
     }
+#endif
+
+    // Assume all packets can contain animations for now.
+    // `get_bitmaps` will bail out early if nothing changed anyway.
+    packet->animated = true;
 }
 
 static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
@@ -219,7 +312,8 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
     bool redraw_required = ctx->prev_osd.w != dim.w || ctx->prev_osd.h != dim.h ||
                            ctx->prev_osd.ml != dim.ml || ctx->prev_osd.mt != dim.mt ||
                            ctx->prev_osd.mr != dim.mr || ctx->prev_osd.mb != dim.mb ||
-                           !cached || sbr_renderer_did_change(ctx->sbr_renderer, &context, t);
+                           !cached || sbr_renderer_did_change(ctx->sbr_renderer, &context, t) ||
+                           ctx->subtitles_changed;
     if (redraw_required) {
         sbr_renderer_set_subtitles(ctx->sbr_renderer, ctx->sbr_subtitles);
         sbr_instanced_raster_pass *pass =
@@ -231,6 +325,7 @@ static struct sub_bitmaps *get_bitmaps(struct sd *sd, struct mp_osd_res dim,
         }
 
         ctx->prev_osd = dim;
+        ctx->subtitles_changed = false;
 
         mp_sub_packer_pack_sbr(ctx->packer, pass, &res);
         sbr_instanced_raster_pass_finish(pass);
