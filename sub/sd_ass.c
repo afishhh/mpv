@@ -39,6 +39,7 @@
 #include "dec_sub.h"
 #include "ass_mp.h"
 #include "packer.h"
+#include "packet_dedup.h"
 #include "sd.h"
 
 struct sd_ass_priv {
@@ -58,15 +59,8 @@ struct sd_ass_priv {
     struct mp_image_params video_params;
     struct mp_image_params last_params;
     struct mp_osd_res osd;
-    struct seen_packet *seen_packets;
-    int num_seen_packets;
+    struct mp_packet_dedup packet_dedup;
     bool check_animated;
-};
-
-struct seen_packet {
-    int64_t sig;
-    double pts;
-    int animated; // -1 is unknown
 };
 
 #undef OPT_BASE_STRUCT
@@ -395,6 +389,7 @@ static void filter_and_add(struct sd *sd, struct demux_packet *pkt)
     // This bookkeeping only has any practical use for ASS subs
     // over a VO with no video.
     if (!ctx->is_converted) {
+        struct mp_seen_packet *seen_pkt = &ctx->packet_dedup.seen_packets[pkt->seen_pos];
         if (!pkt->seen) {
             for (int n = track->n_events - 1; n >= 0; n--) {
                 if (n + 1 == old_n_events || pkt->animated == 1)
@@ -405,61 +400,21 @@ static void filter_and_add(struct sd *sd, struct demux_packet *pkt)
                 if (ctx->check_animated && pkt->animated != 1)
                     pkt->animated = is_animated(event->Text);
             }
-            ctx->seen_packets[pkt->seen_pos].animated = pkt->animated;
+            seen_pkt->animated = pkt->animated;
         } else {
-            if (ctx->check_animated && ctx->seen_packets[pkt->seen_pos].animated == -1) {
+            if (ctx->check_animated && seen_pkt->animated == -1) {
                 for (int n = track->n_events - 1; n >= 0; n--) {
                     if (n + 1 == old_n_events || pkt->animated == 1)
                         break;
                     ASS_Event *event = &track->events[n];
-                    ctx->seen_packets[pkt->seen_pos].animated = is_animated(event->Text);
-                    pkt->animated = ctx->seen_packets[pkt->seen_pos].animated;
+                    seen_pkt->animated = is_animated(event->Text);
+                    pkt->animated = seen_pkt->animated;
                 }
             } else {
-                pkt->animated = ctx->seen_packets[pkt->seen_pos].animated;
+                pkt->animated = seen_pkt->animated;
             }
         }
     }
-}
-
-// 64-bit FNV-1a
-static inline uint64_t hash_data(const unsigned char *data, size_t len)
-{
-    uint64_t hash = 0xcbf29ce484222325; // offset basis
-    for (size_t n = 0; n < len; n++)
-        hash = (hash ^ data[n]) * 0x100000001b3; // FNV prime
-    return hash;
-}
-
-// Test if the packet with the given file position and pts was already consumed.
-// Return false if the packet is new (and add it to the internal list), and
-// return true if it was already seen. Packets without a file position are
-// identified by a hash of their contents instead.
-static bool check_packet_seen(struct sd *sd, struct demux_packet *packet)
-{
-    struct sd_ass_priv *priv = sd->priv;
-    int64_t sig = packet->pos >= 0 ? packet->pos
-                                   : hash_data(packet->buffer, packet->len);
-    int a = 0;
-    int b = priv->num_seen_packets;
-    while (a < b) {
-        int mid = a + (b - a) / 2;
-        struct seen_packet *seen_packet = &priv->seen_packets[mid];
-        if (sig == seen_packet->sig && packet->pts == seen_packet->pts) {
-            packet->seen_pos = mid;
-            return true;
-        }
-        if (sig > seen_packet->sig ||
-            (sig == seen_packet->sig && packet->pts > seen_packet->pts)) {
-            a = mid + 1;
-        } else {
-            b = mid;
-        }
-    }
-    packet->seen_pos = a;
-    MP_TARRAY_INSERT_AT(priv, priv->seen_packets, priv->num_seen_packets, a,
-                        (struct seen_packet){sig, packet->pts, -1});
-    return false;
 }
 
 #define UNKNOWN_DURATION (INT_MAX / 1000)
@@ -472,7 +427,8 @@ static void decode(struct sd *sd, struct demux_packet *packet)
     packet->sub_duration = packet->duration;
 
     if (ctx->converter) {
-        if (!sd->opts->sub_clear_on_seek && check_packet_seen(sd, packet))
+        if (!sd->opts->sub_clear_on_seek &&
+            mp_check_packet_seen(ctx, &ctx->packet_dedup, packet))
             return;
 
         double sub_pts = 0;
@@ -512,7 +468,7 @@ static void decode(struct sd *sd, struct demux_packet *packet)
         // Note that for this packet format, libass has an internal mechanism
         // for discarding duplicate (already seen) packets but we check this
         // anyways for our purposes for ASS subtitles.
-        packet->seen = check_packet_seen(sd, packet);
+        packet->seen = mp_check_packet_seen(ctx, &ctx->packet_dedup, packet);
         filter_and_add(sd, packet);
     }
 }
@@ -1009,7 +965,7 @@ static void reset(struct sd *sd)
     struct sd_ass_priv *ctx = sd->priv;
     if (sd->opts->sub_clear_on_seek || ctx->clear_once) {
         ass_flush_events(ctx->ass_track);
-        ctx->num_seen_packets = 0;
+        ctx->packet_dedup.num_seen_packets = 0;
         sd->preload_ok = false;
         ctx->clear_once = false;
     }
