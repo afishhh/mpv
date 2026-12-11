@@ -130,18 +130,12 @@ char *lavc_conv_get_extradata(struct lavc_conv *priv)
 // License: LGPL v2.1 or later
 // Author header: The FFmpeg Project
 // Modified in some ways.
-static int parse_webvtt(AVPacket *in, AVPacket *pkt)
+bool mp_split_webvtt_cue(char *data, size_t data_len,
+                         struct mp_webvtt_cue_parts *out)
 {
-    uint8_t *id, *settings, *text, *buf;
+    uint8_t *id, *settings, *text;
     int id_len, settings_len, text_len;
     uint8_t *p, *q;
-    int err;
-
-    uint8_t *data = in->data;
-    int data_len = in->size;
-
-    if (data_len <= 0)
-        return AVERROR_INVALIDDATA;
 
     p = data;
     q = data + data_len;
@@ -159,7 +153,7 @@ static int parse_webvtt(AVPacket *in, AVPacket *pkt)
     }
 
     if (p >= q || *p != '\n')
-        return AVERROR_INVALIDDATA;
+        return false;
     p++;
 
     settings = p;
@@ -175,7 +169,7 @@ static int parse_webvtt(AVPacket *in, AVPacket *pkt)
     }
 
     if (p >= q || *p != '\n')
-        return AVERROR_INVALIDDATA;
+        return false;
     p++;
 
     text = p;
@@ -189,34 +183,54 @@ static int parse_webvtt(AVPacket *in, AVPacket *pkt)
     }
 
     if (text_len <= 0)
+        return false;
+
+    *out = (struct mp_webvtt_cue_parts) {
+        .id = id, .id_len = id_len,
+        .settings = settings, .settings_len = settings_len,
+        .text = text, .text_len = text_len,
+    };
+    return true;
+}
+
+static int parse_webvtt(AVPacket *in, AVPacket *pkt)
+{
+    char *buf;
+    int err;
+
+    if (in->size <= 0)
         return AVERROR_INVALIDDATA;
 
-    err = av_new_packet(pkt, text_len);
+    struct mp_webvtt_cue_parts parts;
+    if (!mp_split_webvtt_cue(in->data, in->size, &parts))
+        return AVERROR_INVALIDDATA;
+
+    err = av_new_packet(pkt, parts.text_len);
     if (err < 0)
         return AVERROR(err);
 
-    memcpy(pkt->data, text, text_len);
+    memcpy(pkt->data, parts.text, parts.text_len);
 
-    if (id_len > 0) {
+    if (parts.id_len > 0) {
         buf = av_packet_new_side_data(pkt,
                                       AV_PKT_DATA_WEBVTT_IDENTIFIER,
-                                      id_len);
+                                      parts.id_len);
         if (buf == NULL) {
             av_packet_unref(pkt);
             return AVERROR(ENOMEM);
         }
-        memcpy(buf, id, id_len);
+        memcpy(buf, parts.id, parts.id_len);
     }
 
-    if (settings_len > 0) {
+    if (parts.settings_len > 0) {
         buf = av_packet_new_side_data(pkt,
                                       AV_PKT_DATA_WEBVTT_SETTINGS,
-                                      settings_len);
+                                      parts.settings_len);
         if (buf == NULL) {
             av_packet_unref(pkt);
             return AVERROR(ENOMEM);
         }
-        memcpy(buf, settings, settings_len);
+        memcpy(buf, parts.settings, parts.settings_len);
     }
 
     pkt->pts = in->pts;

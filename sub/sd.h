@@ -55,6 +55,14 @@ struct sd_functions {
     struct sub_lines *(*get_lines)(struct sd *sd);
 };
 
+struct mp_webvtt_cue_parts {
+    char *id, *settings, *text;
+    size_t id_len, settings_len, text_len;
+};
+// For splitting Matroska WebVTT cue BlockAdditions.
+bool mp_split_webvtt_cue(char *data, size_t data_len,
+                         struct mp_webvtt_cue_parts *);
+
 // lavc_conv.c
 struct lavc_conv;
 struct lavc_conv *lavc_conv_create(struct sd *sd);
