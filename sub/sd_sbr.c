@@ -108,7 +108,7 @@ static int init(struct sd *sd)
     sbr_subtitle_format format = SBR_SUBTITLE_FORMAT_UNKNOWN;
     if (!strcmp(sd->codec->codec, "subrandr/srv3"))
         format = SBR_SUBTITLE_FORMAT_SRV3;
-#if SUBRANDR_MAJOR > 1 || SUBRANDR_MINOR >= 6
+#if SUBRANDR_MAJOR > 1 || SUBRANDR_MINOR >= 6 || 1
     if (!strcmp(sd->codec->codec, "webvtt") || !strcmp(sd->codec->codec, "webvtt-webm"))
         format = SBR_SUBTITLE_FORMAT_WEBVTT;
 #endif
@@ -150,7 +150,7 @@ static int init(struct sd *sd)
 
     enable_output(sd, true);
 
-#if SUBRANDR_MAJOR > 1 || SUBRANDR_MINOR >= 6
+#if SUBRANDR_MAJOR > 1 || SUBRANDR_MINOR >= 6 || 1
     // Parse WebVTT global part from extradata
     if (format == SBR_SUBTITLE_FORMAT_WEBVTT) {
         const char *global = sd->codec->extradata;
@@ -187,7 +187,7 @@ static void decode(struct sd *sd, struct demux_packet *packet)
 
     packet->sub_duration = packet->duration;
 
-#if SUBRANDR_MAJOR > 1 || SUBRANDR_MINOR >= 6
+#if SUBRANDR_MAJOR > 1 || SUBRANDR_MINOR >= 6 || 1
     if (ctx->format == SBR_SUBTITLE_FORMAT_WEBVTT) {
         if (mp_check_packet_seen(ctx, &ctx->packet_dedup, packet))
             return;
@@ -255,7 +255,7 @@ static void decode(struct sd *sd, struct demux_packet *packet)
             mp_err(sd->log, "Failed to load subtitles: %s\n", error);
             return;
         }
-#if SUBRANDR_MAJOR > 1 || SUBRANDR_MINOR >= 6
+#if SUBRANDR_MAJOR > 1 || SUBRANDR_MINOR >= 6 || 1
     }
 #endif
 
