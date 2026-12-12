@@ -358,7 +358,7 @@ const struct m_sub_options mp_subtitle_sub_opts = {
         {"sub-bitmap-max-size", OPT_INT(sub_bitmap_max_size)},
         {"sub-webvtt-renderer", OPT_CHOICE(sub_webvtt_renderer,
             {"libass", 0}
-#if HAVE_SUBRANDR && (SUBRANDR_MAJOR > 1 || SUBRANDR_MINOR >= 6)
+#if HAVE_SUBRANDR && (SUBRANDR_MAJOR > 1 || SUBRANDR_MINOR >= 6 || 1)
             , {"subrandr", 1}
 #endif
             )},
