@@ -216,6 +216,7 @@ sources = files(
     'sub/osd.c',
     'sub/osd_libass.c',
     'sub/packer.c',
+    'sub/packet_dedup.c',
     'sub/sd_ass.c',
     'sub/sd_lavc.c',
 
